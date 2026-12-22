@@ -1843,6 +1843,117 @@ def _preprocess_video(video_path: str) -> str:
         print(f'  ffmpeg fix skipped ({e}); using original')
     return video_path
 
+# ── Evidence video clips (15 s before + 15 s after the evidence frame) ─────────
+CLIP_SECONDS_BEFORE = 15
+CLIP_SECONDS_AFTER  = 15
+
+def _find_ffmpeg():
+    exe = shutil.which('ffmpeg')
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+def _evidence_second(param, frame_analyses):
+    ts = param.get('evidence_timestamp_s')
+    if ts is None:
+        idx = param.get('evidence_frame_idx')
+        if idx is not None and 0 <= idx < len(frame_analyses):
+            ts = frame_analyses[idx].get('timestamp')
+    return ts
+
+def _write_clip(video_path, start_s, end_s, out_path, ffmpeg):
+    """Cut [start_s, end_s] from the video. Frames are positioned the same way the pipeline
+    decodes evidence frames (int fps * seconds). Encoded as H.264 so browsers can play it."""
+    import subprocess
+    cap = cv2.VideoCapture(video_path)
+    try:
+        fps_int = int(cap.get(cv2.CAP_PROP_FPS)) or 30
+        fps_out = cap.get(cv2.CAP_PROP_FPS) or float(fps_int)
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        w, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        first = max(0, int(start_s * fps_int))
+        last = int(end_s * fps_int)
+        if total > 0:
+            last = min(last, total - 1)
+        if w <= 0 or h <= 0 or last < first:
+            return False
+        cap.set(cv2.CAP_PROP_POS_FRAMES, first)
+        if ffmpeg:
+            cmd = [ffmpeg, '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
+                   '-s', f'{w}x{h}', '-r', f'{fps_out:.3f}', '-i', '-', '-an',
+                   '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+                   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+                   '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out_path]
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            writer = None
+        else:
+            writer = cv2.VideoWriter(out_path, cv2.VideoWriter_fourcc(*'mp4v'), fps_out, (w, h))
+            proc = None
+        n = 0
+        for _ in range(first, last + 1):
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if proc is not None:
+                try:
+                    proc.stdin.write(frame.tobytes())
+                except (BrokenPipeError, OSError):
+                    break
+            else:
+                writer.write(frame)
+            n += 1
+        if proc is not None:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            proc.wait()
+            ok_out = proc.returncode == 0
+        else:
+            writer.release()
+            ok_out = True
+        return ok_out and n > 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0
+    finally:
+        cap.release()
+
+def add_evidence_clips(video_path, parameters, frame_analyses, duration):
+    """For every flagged parameter that has an evidence frame, save a clip from
+    CLIP_SECONDS_BEFORE before to CLIP_SECONDS_AFTER after that frame (clamped to the video)."""
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        print('  WARNING: ffmpeg not found (install ffmpeg or `pip install imageio-ffmpeg`); '
+              'clips will use mp4v, which many browsers cannot play inline.')
+    made = 0
+    for key, param in parameters.items():
+        if not param.get('image_url'):
+            continue
+        ts = _evidence_second(param, frame_analyses)
+        if ts is None:
+            continue
+        start_s = max(0, ts - CLIP_SECONDS_BEFORE)
+        end_s = min(duration, ts + CLIP_SECONDS_AFTER) if duration else ts + CLIP_SECONDS_AFTER
+        filename = f"{key}_clip_{int(time.time()*1000)}.mp4"
+        out_path = f"{DETECTION_DIR}/{filename}"
+        try:
+            if _write_clip(video_path, start_s, end_s, out_path, ffmpeg):
+                param['clip_url'] = f"/detections/{filename}"
+                param['clip_start_s'] = start_s
+                param['clip_end_s'] = end_s
+                param['clip_evidence_offset_s'] = ts - start_s
+                made += 1
+            else:
+                print(f'  Clip for {key} could not be created')
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+        except Exception as e:
+            print(f'  Clip for {key} failed: {e}')
+    print(f'  Evidence clips created: {made}')
+    return parameters
+
 def load_ground_truth(path):
     if not path or not os.path.exists(path):
         return None
@@ -1916,6 +2027,12 @@ def run_local_pipeline(video_path: str, video_filename: str):
         "selected_events": sum(1 for c in event_candidates if c.needs_vlm),
         "max_events": VLM_MAX_EVENTS,
     })
+
+    print("=" * 60)
+    print("STEP 5b: Evidence video clips (15s before / after)")
+    PROFILER.start("evidence_clips")
+    parameters = add_evidence_clips(video_path, parameters, frame_analyses, duration)
+    PROFILER.stop({"clips": sum(1 for p in parameters.values() if p.get("clip_url"))})
 
     video_info = {
         "filename": video_filename,

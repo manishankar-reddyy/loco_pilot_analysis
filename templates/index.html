@@ -634,6 +634,41 @@
             transform: scale(1.05);
         }
 
+        .play-btn {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            width: 56px;
+            height: 56px;
+            border-radius: 50%;
+            border: 2px solid #fff;
+            background: rgba(15, 23, 42, 0.65);
+            color: #fff;
+            font-size: 22px;
+            line-height: 1;
+            padding: 0 0 0 4px;
+            cursor: pointer;
+            transition: background 0.2s ease, transform 0.2s ease;
+        }
+
+        .play-btn:hover {
+            background: rgba(29, 78, 216, 0.9);
+            transform: translate(-50%, -50%) scale(1.08);
+        }
+
+        .clip-caption {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            padding: 6px 10px;
+            font-size: 11px;
+            color: #fff;
+            background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+            pointer-events: none;
+        }
+
         .param-evidence .no-evidence {
             font-size: 12px;
             color: var(--text-muted);
@@ -1036,6 +1071,14 @@
         <img id="modalImg" src="" alt="Evidence zoom">
     </div>
 
+    <!-- Video clip modal -->
+    <div class="image-modal" id="videoModal" onclick="closeVideo()">
+        <video id="modalVideo" controls playsinline style="max-width:90vw;max-height:90vh;border-radius:8px;cursor:default;"
+            onclick="event.stopPropagation()">
+            Your browser cannot play this clip. <a id="modalVideoLink" href="#" download>Download the clip</a>.
+        </video>
+    </div>
+
     <div class="container">
 
         {% if not parameters %}
@@ -1198,6 +1241,12 @@
                         {% if param.image_url %}
                         <img src="{{ param.image_url }}" alt="Evidence for {{ param.label }}"
                             onclick="openModal(this.src)" style="cursor: zoom-in;">
+                        {% if param.clip_url %}
+                        <button type="button" class="play-btn" title="Play 30 s clip"
+                            onclick="openVideo('{{ param.clip_url }}', '{{ param.image_url }}')">&#9654;</button>
+                        <div class="clip-caption">&#9654; Clip: {{ param.clip_start_s }}s &ndash; {{ param.clip_end_s }}s
+                            (15 s before / after)</div>
+                        {% endif %}
                         {% else %}
                         <div class="no-evidence">
                             {% if s in ['NOT_OBSERVED', 'NONE', 'HIGH'] and 'distraction' not in key %}
@@ -1317,8 +1366,26 @@
             document.getElementById('imageModal').classList.remove('active');
         }
 
+        // Evidence video clip (15 s before / after the evidence frame)
+        function openVideo(src, poster) {
+            const v = document.getElementById('modalVideo');
+            v.poster = poster || '';
+            v.src = src;
+            document.getElementById('modalVideoLink').href = src;
+            document.getElementById('videoModal').classList.add('active');
+            v.play().catch(() => { });
+        }
+
+        function closeVideo() {
+            const v = document.getElementById('modalVideo');
+            v.pause();
+            v.removeAttribute('src');
+            v.load();
+            document.getElementById('videoModal').classList.remove('active');
+        }
+
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') closeModal();
+            if (e.key === 'Escape') { closeModal(); closeVideo(); }
         });
     </script>
 
